@@ -2,8 +2,9 @@ export const MAX_INTERNATIONAL_STORIES = 5
 export const INTERNATIONAL_REVALIDATE_SECONDS = 900
 
 const MAX_AGE_HOURS = 36
+const MAX_STORIES_PER_SOURCE = 2
 
-type SourceId = 'bbc' | 'france24' | 'dw'
+type SourceId = 'bbc' | 'aljazeera' | 'france24' | 'dw'
 
 type Source = {
   id: SourceId
@@ -20,6 +21,14 @@ const SOURCES: Source[] = [
     feedUrl: 'https://feeds.bbci.co.uk/arabic/rss.xml',
     homeUrl: 'https://www.bbc.com/arabic',
     weight: 1.5,
+  },
+  {
+    id: 'aljazeera',
+    name: 'الجزيرة نت',
+    feedUrl:
+      'https://www.aljazeera.net/aljazeerarss/a7c186be-1baa-4bd4-9d80-a84db769f779/73d0e1b4-532f-45ef-b135-bfdff8b8cab9',
+    homeUrl: 'https://www.aljazeera.net',
+    weight: 1.2,
   },
   {
     id: 'france24',
@@ -49,6 +58,7 @@ export type InternationalStory = {
 }
 
 type FeedItem = Omit<InternationalStory, 'corroboratedBy'> & {
+  category: string
   position: number
   feedLength: number
   tokens: Set<string>
@@ -56,6 +66,9 @@ type FeedItem = Omit<InternationalStory, 'corroboratedBy'> & {
 
 const EGYPT_PATTERN = /مصر|المصري|المصرية|القاهرة|السيسي|الإسكندرية/
 const NON_NEWS_PATTERN = /جولة الصحف|في الصحف|مقال رأي|^رأي|بودكاست|حلقة|برنامج|مسابقة|أبراج/
+const NON_NEWS_CATEGORY_PATTERN = /رياضة|منوعات|فن|ثقافة|أسلوب حياة|سياحة/
+const NON_ARTICLE_URL_PATTERN = /\/(video|programs|podcasts|liveblog|gallery)\//
+const TRACKING_PARAMS = ['at_medium', 'at_campaign', 'traffic_source', 'utm_source', 'utm_medium', 'utm_campaign']
 const MAJOR_EVENT_PATTERN =
   /عاجل|مقتل|قتلى|ضحايا|انفجار|زلزال|إعصار|فيضان|حرب|غارات?|هجوم|قصف|وقف إطلاق النار|انتخابات|قمة|الأمم المتحدة|مجلس الأمن|عقوبات|اتفاق|رئيس|حكومة/
 
@@ -102,8 +115,7 @@ function readImage(xml: string, sourceId: SourceId): string | null {
 function cleanUrl(url: string): string {
   try {
     const parsed = new URL(url)
-    parsed.searchParams.delete('at_medium')
-    parsed.searchParams.delete('at_campaign')
+    for (const param of TRACKING_PARAMS) parsed.searchParams.delete(param)
     return parsed.toString()
   } catch {
     return url
@@ -142,6 +154,7 @@ function parseFeed(xml: string, source: Source): FeedItem[] {
         image: readImage(block, source.id),
         publishedAt: published.toISOString(),
         source: { id: source.id, name: source.name, homeUrl: source.homeUrl },
+        category: readTag(block, 'category'),
         position,
         feedLength: blocks.length,
         tokens: tokenize(title),
@@ -185,6 +198,8 @@ export async function getInternationalNews(): Promise<InternationalStory[]> {
       ageHours <= MAX_AGE_HOURS &&
       !EGYPT_PATTERN.test(item.title) &&
       !NON_NEWS_PATTERN.test(item.title) &&
+      !NON_NEWS_CATEGORY_PATTERN.test(item.category) &&
+      !NON_ARTICLE_URL_PATTERN.test(item.url) &&
       item.tokens.size > 0
     )
   })
@@ -201,19 +216,58 @@ export async function getInternationalNews(): Promise<InternationalStory[]> {
     }
   }
 
-  return clusters
+  const ranked = clusters
     .map((cluster) => {
       const sourceIds = new Set(cluster.items.map((i) => i.source.id))
-      return { ...cluster, score: cluster.score + (sourceIds.size - 1) * 3 }
+      const lead = cluster.items.find((i) => i.source.id === 'bbc') ?? cluster.items[0]
+      return { items: cluster.items, lead, score: cluster.score + (sourceIds.size - 1) * 3 }
     })
     .sort((a, b) => b.score - a.score)
-    .slice(0, MAX_INTERNATIONAL_STORIES)
-    .map(({ items }) => {
-      const lead = items.find((i) => i.source.id === 'bbc') ?? items[0]
+
+  const selected: typeof ranked = []
+  const leadCounts = new Map<SourceId, number>()
+  for (const cluster of ranked) {
+    if (selected.length === MAX_INTERNATIONAL_STORIES) break
+    const count = leadCounts.get(cluster.lead.source.id) ?? 0
+    if (count >= MAX_STORIES_PER_SOURCE) continue
+    leadCounts.set(cluster.lead.source.id, count + 1)
+    selected.push(cluster)
+  }
+  for (const cluster of ranked) {
+    if (selected.length === MAX_INTERNATIONAL_STORIES) break
+    if (!selected.includes(cluster)) selected.push(cluster)
+  }
+  selected.sort((a, b) => b.score - a.score)
+
+  const stories = selected
+    .map(({ items, lead }) => {
       const corroboratedBy = [
         ...new Set(items.filter((i) => i.source.id !== lead.source.id).map((i) => i.source.name)),
       ]
-      const { position, feedLength, tokens, ...story } = lead
-      return { ...story, corroboratedBy }
+      const image = lead.image ?? items.find((i) => i.image)?.image ?? null
+      const { category, position, feedLength, tokens, ...story } = lead
+      return { ...story, image, corroboratedBy }
     })
+
+  return Promise.all(
+    stories.map(async (story) => (story.image ? story : { ...story, image: await fetchOgImage(story.url) })),
+  )
+}
+
+async function fetchOgImage(url: string): Promise<string | null> {
+  try {
+    const response = await fetch(url, {
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; NewsAggregator/1.0)' },
+      next: { revalidate: 86_400 },
+      signal: AbortSignal.timeout(5000),
+    })
+    if (!response.ok) return null
+    const html = await response.text()
+    const match =
+      html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i) ??
+      html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']/i)
+    return match ? decodeEntities(match[1]).replace(/^http:/, 'https:') : null
+  } catch {
+    return null
+  }
 }
