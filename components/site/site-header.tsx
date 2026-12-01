@@ -14,6 +14,7 @@ const navItems = [
 ]
 
 const extraItems = [
+  { href: '/#world', label: 'أخبار عالمية' },
   { href: '/#visual', label: 'صحافة مرئية' },
   { href: '/#reports', label: 'تقارير وتحليلات' },
 ]
