@@ -182,7 +182,9 @@ export const articles: Article[] = categories.flatMap((category, catIndex) => {
         : 'عنوان فرعي تجريبي يضيف سياقاً للقصة ويشرح أهميتها للقارئ في جملة واحدة واضحة.',
       excerpt: item?.excerpt || excerpts[(catIndex + i) % excerpts.length],
       category: category.slug,
-      image: i === 0 ? category.image : imagePool[(catIndex + i * 3) % imagePool.length],
+      image:
+        item?.image ||
+        (i === 0 ? category.image : imagePool[(catIndex + i * 3) % imagePool.length]),
       date: item?.date || dates[i % dates.length],
       time: item?.time || times[(catIndex + i) % times.length],
       readTime: 3 + ((catIndex + i * 2) % 6),
