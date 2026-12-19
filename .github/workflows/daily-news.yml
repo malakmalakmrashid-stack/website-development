@@ -1,0 +1,44 @@
+name: تحديث الأخبار
+
+# كل يوم ٥ الصبح بتوقيت UTC = ٧ الصبح بتوقيت القاهرة (٨ الصبح في الصيف لما التوقيت الصيفي يشتغل)
+on:
+  schedule:
+    - cron: '0 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: news-writes
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - name: سحب الريبو
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: تجهيز Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: جلب العناوين من BBC واليوم السابع والأهرام وصدى البلد
+        run: node scripts/update-news.mjs
+
+      - name: حفظ التحديث في الريبو
+        run: |
+          git config user.name "Nabd El Hadath Bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add lib/news-live.ts public/news/latest.json
+          if git diff --cached --quiet; then
+            echo "مفيش عناوين جديدة النهاردة"
+            exit 0
+          fi
+          git commit -m "تحديث الأخبار $(date -u +'%Y-%m-%d')"
+          git pull --rebase --autostash origin main
+          git push

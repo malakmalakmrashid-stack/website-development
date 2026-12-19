@@ -1,3 +1,6 @@
+import { liveNews } from './news-live'
+import { breakingLive } from './breaking-live'
+
 export type CategorySlug =
   | 'news'
   | 'politics'
@@ -161,26 +164,34 @@ const authors = [
   { name: 'فريق التحرير', role: 'غرفة الأخبار' },
 ]
 
-export const articles: Article[] = categories.flatMap((category, catIndex) =>
-  headlines[category.slug].map((title, i) => {
+// العناوين الحقيقية يكتبها scripts/update-news.mjs كل يوم في lib/news-live.ts،
+// والعناوين التجريبية تحت تفضل بديل لأي قسم ما وصلتهوش أخبار في اليوم ده.
+const liveFor = (slug: CategorySlug) => liveNews.headlines[slug] ?? []
+
+export const articles: Article[] = categories.flatMap((category, catIndex) => {
+  const live = liveFor(category.slug)
+  const titles = live.length ? live.map((item) => item.title) : headlines[category.slug]
+  return titles.map((title, i) => {
     const author = authors[(catIndex + i) % authors.length]
+    const item = live[i]
     return {
       slug: `${category.slug}-${i + 1}`,
       title,
-      subtitle:
-        'عنوان فرعي تجريبي يضيف سياقاً للقصة ويشرح أهميتها للقارئ في جملة واحدة واضحة.',
-      excerpt: excerpts[(catIndex + i) % excerpts.length],
+      subtitle: item?.source
+        ? `تغطية ${item.source} لأبرز تفاصيل الخبر.`
+        : 'عنوان فرعي تجريبي يضيف سياقاً للقصة ويشرح أهميتها للقارئ في جملة واحدة واضحة.',
+      excerpt: item?.excerpt || excerpts[(catIndex + i) % excerpts.length],
       category: category.slug,
       image: i === 0 ? category.image : imagePool[(catIndex + i * 3) % imagePool.length],
-      date: dates[i % dates.length],
-      time: times[(catIndex + i) % times.length],
+      date: item?.date || dates[i % dates.length],
+      time: item?.time || times[(catIndex + i) % times.length],
       readTime: 3 + ((catIndex + i * 2) % 6),
       author: author.name,
       authorRole: author.role,
       format: 'خبر' as const,
     }
-  }),
-)
+  })
+})
 
 export const reports: Article[] = [
   {
@@ -286,13 +297,21 @@ export const reports: Article[] = [
 
 export const allArticles: Article[] = [...articles, ...reports]
 
-export const breakingNews: string[] = [
+const placeholderBreaking: string[] = [
   'نص تجريبي لخبر عاجل يُستبدل بالمحتوى الفعلي عند النشر',
   'مساحة مخصصة لعنوان عاجل ثانٍ يظهر في شريط الأخبار',
   'عنوان عاجل قصير يتم تحديثه مباشرة من غرفة الأخبار',
   'نص بديل لتنبيه إخباري مهم يُكتب هنا بصياغة موجزة',
   'سطر تجريبي لمتابعة عاجلة لتطورات حدث جارٍ',
 ]
+
+// شريط العاجل بيتحدّث كل نص ساعة في lib/breaking-live.ts، ولو مفيش عاجل
+// بيفضل على أهم أخبار اليوم، وآخر حل العناوين التجريبية.
+export const breakingNews: string[] = breakingLive.length
+  ? breakingLive
+  : liveNews.breaking.length
+    ? liveNews.breaking
+    : placeholderBreaking
 
 export function getCategory(slug: string): Category | undefined {
   return categories.find((c) => c.slug === slug)
