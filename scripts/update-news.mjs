@@ -225,10 +225,50 @@ async function fetchFeed(feed) {
       published: parseDate(pick(block, 'pubDate')),
       position: items.length,
       hint: feed.hint ?? null,
+      image: feedImage(block),
     })
   }
   if (!items.length) throw new Error(`${feed.key}: no items`)
   return items
+}
+
+// صور الخبر من الفيد نفسه (enclosure / media:content / media:thumbnail)،
+// وإحنا بنكبّر صورة BBC لأن الفيد بيبعتها ٢٤٠ بكسل بس.
+function feedImage(block) {
+  const candidates = []
+  const enclosure = block.match(/<enclosure[^>]*url="([^"]+)"/i)
+  if (enclosure) candidates.push(enclosure[1])
+  const media = block.match(/<media:(?:content|thumbnail)[^>]*url="([^"]+)"/i)
+  if (media) candidates.push(media[1])
+  for (const raw of candidates) {
+    const url = decodeEntities(raw).trim()
+    if (!/^https?:\/\//i.test(url)) continue
+    if (/ichef\.bbci\.co\.uk/.test(url)) return url.replace(/\/ws\/\d+\//, '/ws/800/')
+    return url
+  }
+  return ''
+}
+
+// صورة الخبر لازم تكون شغالة وقت النشر، وإلا بنرجع لصورة القسم بدل إطار مكسور.
+async function verifyImages(items) {
+  const checked = await Promise.all(
+    items.map(async (item) => {
+      if (!item.image) return item
+      try {
+        const res = await fetch(item.image, {
+          method: 'HEAD',
+          headers: { 'user-agent': UA, accept: 'image/*' },
+          signal: AbortSignal.timeout(8000),
+        })
+        const type = res.headers.get('content-type') ?? ''
+        if (!res.ok || !type.startsWith('image/')) return { ...item, image: '' }
+        return item
+      } catch {
+        return { ...item, image: '' }
+      }
+    }),
+  )
+  return checked
 }
 
 const normalise = (text) =>
@@ -319,7 +359,7 @@ async function main() {
   for (const feed of FEEDS) {
     try {
       const items = await fetchFeedWithRetry(feed)
-      pool.push(...items.slice(0, 10))
+      pool.push(...items.slice(0, 20))
       okKeys.add(feed.key)
     } catch (error) {
       failed.push(`${feed.key}: ${error?.message ?? error}`)
@@ -357,7 +397,8 @@ async function main() {
         recency * 3 +
         feedRank +
         (HARD_NEWS.test(item.title) ? 2 : 0) -
-        (LOW_VALUE.test(item.title) ? 3.5 : 0),
+        (LOW_VALUE.test(item.title) ? 3.5 : 0) +
+        (item.image ? 0.8 : 0),
     }
   })
 
@@ -381,6 +422,15 @@ async function main() {
     chosen.push(item)
   }
 
+  const verified = await verifyImages(chosen)
+  const byTitle = new Map(verified.map((item) => [item.title, item]))
+  for (const category of CATEGORIES) {
+    perCategory.set(
+      category,
+      perCategory.get(category).map((item) => byTitle.get(item.title) ?? item),
+    )
+  }
+
   const headlines = {}
   for (const category of CATEGORIES) {
     headlines[category] = perCategory.get(category).map((item) => ({
@@ -389,6 +439,7 @@ async function main() {
       date: arabicDate(item.published) || arabicDate(now),
       time: arabicTime(item.published, now),
       source: item.sourceName,
+      image: item.image || '',
     }))
   }
 
@@ -427,6 +478,7 @@ export type LiveArticle = {
   date: string
   time: string
   source: string
+  image: string
 }
 
 export type LiveNews = {
