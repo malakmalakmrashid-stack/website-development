@@ -291,21 +291,41 @@ function arabicTime(date, now) {
 const buildExcerpt = (item) =>
   item.excerpt || `أبرز ما جاء في هذا الخبر عن ${item.sourceName} وتفاصيله الكاملة.`
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+// Google News rate-limits bursts (HTTP 429), so feeds are fetched one at a
+// time with a pause, and a throttled feed is retried with backoff.
+async function fetchFeedWithRetry(feed) {
+  let lastError
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      return await fetchFeed(feed)
+    } catch (error) {
+      lastError = error
+      const message = String(error?.message ?? '')
+      if (!/HTTP (429|5\d\d)/.test(message)) break
+      await sleep(5000 * (attempt + 1))
+    }
+  }
+  throw lastError
+}
+
 async function main() {
   const now = new Date()
-  const results = await Promise.allSettled(FEEDS.map(fetchFeed))
   const failed = []
   const pool = []
   const okKeys = new Set()
 
-  results.forEach((result, i) => {
-    if (result.status === 'fulfilled') {
-      pool.push(...result.value.slice(0, 10))
-      okKeys.add(FEEDS[i].key)
-    } else {
-      failed.push(`${FEEDS[i].key}: ${result.reason?.message ?? result.reason}`)
+  for (const feed of FEEDS) {
+    try {
+      const items = await fetchFeedWithRetry(feed)
+      pool.push(...items.slice(0, 10))
+      okKeys.add(feed.key)
+    } catch (error) {
+      failed.push(`${feed.key}: ${error?.message ?? error}`)
     }
-  })
+    await sleep(1500)
+  }
 
   const outletKeys = new Set(['bbc', 'youm7', 'ahram', 'balad'])
   const okOutlets = [...okKeys].filter((k) => outletKeys.has(k))

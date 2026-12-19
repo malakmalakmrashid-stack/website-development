@@ -136,10 +136,15 @@ async function main() {
     (item) => now - Date.parse(item.at) < MAX_AGE_HOURS * 3600000,
   )
 
-  const results = await Promise.allSettled(FEEDS.map(fetchFeed))
-  const fetched = results
-    .filter((r) => r.status === 'fulfilled')
-    .flatMap((r) => r.value)
+  const fetched = []
+  for (const feed of FEEDS) {
+    try {
+      fetched.push(...(await fetchFeed(feed)))
+    } catch {
+      // a dead feed must never empty the strip
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1000))
+  }
 
   if (!fetched.length) {
     if (!existsSync(TS_OUT)) writeState(existing)
