@@ -6,6 +6,7 @@ import { useRef, useState } from 'react'
 import { ArrowLeft, BarChart3, Images, LineChart, MapPin } from 'lucide-react'
 import { SectionHeading } from '@/components/news/editorial'
 import { pad, toArabicDigits } from '@/lib/news-data'
+import { liveNews, type LiveArticle } from '@/lib/news-live'
 import { cn } from '@/lib/utils'
 
 const formats = [
@@ -17,10 +18,10 @@ const formats = [
 
 type FormatId = (typeof formats)[number]['id']
 
-function PanelFooter({ label }: { label: string }) {
+function PanelFooter({ label, note }: { label: string; note?: string }) {
   return (
     <div className="mt-8 flex flex-wrap items-center justify-between gap-4 border-t border-white/15 pt-4 text-xs text-white/50">
-      <span>بيانات توضيحية لأغراض العرض فقط — تُستبدل بالمحتوى الفعلي.</span>
+      <span>{note ?? 'بيانات توضيحية لأغراض العرض فقط — تُستبدل بالمحتوى الفعلي.'}</span>
       <Link href="/category/news" className="group flex items-center gap-2 font-bold text-white hover:text-signal">
         {label}
         <ArrowLeft className="size-4 transition-transform group-hover:-translate-x-1" aria-hidden="true" />
@@ -29,50 +30,258 @@ function PanelFooter({ label }: { label: string }) {
   )
 }
 
-const bars = [
-  { label: 'البند الأول', value: 68 },
-  { label: 'البند الثاني', value: 54 },
-  { label: 'البند الثالث', value: 41 },
-  { label: 'البند الرابع', value: 33 },
-  { label: 'البند الخامس', value: 22 },
-  { label: 'البند السادس', value: 12 },
+const DESKS = [
+  { slug: 'news', name: 'الأخبار' },
+  { slug: 'politics', name: 'السياسة' },
+  { slug: 'economy', name: 'الاقتصاد' },
+  { slug: 'society', name: 'المجتمع' },
+  { slug: 'technology', name: 'التكنولوجيا' },
+  { slug: 'culture', name: 'الثقافة' },
+  { slug: 'sports', name: 'الرياضة' },
+] as const
+
+const AR_TO_LATIN: Record<string, string> = {
+  '٠': '0',
+  '١': '1',
+  '٢': '2',
+  '٣': '3',
+  '٤': '4',
+  '٥': '5',
+  '٦': '6',
+  '٧': '7',
+  '٨': '8',
+  '٩': '9',
+}
+
+const toLatinDigits = (value: string) => value.replace(/[٠-٩]/g, (d) => AR_TO_LATIN[d] ?? d)
+
+// الأسماء اللي بعد الرقم واللي بتخلي الرقم معنى واضح للقارئ
+const COUNT_NOUNS = [
+  'أشخاص',
+  'شخصاً',
+  'شخصا',
+  'شخص',
+  'قتلى',
+  'قتيلاً',
+  'قتيلا',
+  'قتيل',
+  'مصابين',
+  'مصاباً',
+  'مصابا',
+  'مصاب',
+  'جرحى',
+  'جريحاً',
+  'جريح',
+  'أسرى',
+  'أسيراً',
+  'أسير',
+  'شهداء',
+  'شهيداً',
+  'شهيد',
+  'لاجئين',
+  'لاجئاً',
+  'لاجئ',
+  'سريراً',
+  'سرير',
+  'سريرا',
+  'مركزاً',
+  'مركز',
+  'محطات',
+  'محطة',
+  'مدارس',
+  'مدرسة',
+  'طالباً',
+  'طالب',
+  'طالبة',
+  'فداناً',
+  'فدان',
+  'سيارات',
+  'سيارة',
+  'ليالٍ',
+  'ليلة',
+  'أيام',
+  'يوماً',
+  'يوما',
+  'يوم',
+  'ساعات',
+  'ساعة',
+  'دقائق',
+  'دقيقة',
+  'سنوات',
+  'سنة',
+  'أعوام',
+  'عاماً',
+  'عاما',
+  'عام',
+  'دول',
+  'دولة',
+  'مدن',
+  'مدينة',
+  'قرى',
+  'قرية',
+  'نقاط',
+  'نقطة',
+  'أهداف',
+  'هدفاً',
+  'هدف',
+  'نواب',
+  'نائباً',
+  'نائب',
+  'ملايين',
+  'مليون',
+  'مليارات',
+  'مليار',
+  'آلاف',
+  'ألف',
 ]
 
+const PERCENT_RE = /(\d+(?:[.,]\d+)?)\s*(?:%|٪|في المئة|بالمئة)/
+const MONEY_RE = /(\d[\d,٬.]*)\s*(مليون|مليار|ألف|الف)?\s*(جنيه|دولار|يورو|ريال|درهم|دينار)/
+const COUNT_RE = new RegExp(`(\\d[\\d,٬.]*)\\s*(${COUNT_NOUNS.join('|')})`)
+
+const OUTLETS = ['BBC عربي', 'اليوم السابع', 'الأهرام', 'صدى البلد']
+const OUTLET_DOMAINS = [
+  { match: 'elbalad', name: 'صدى البلد' },
+  { match: 'youm7', name: 'اليوم السابع' },
+  { match: 'bbci', name: 'BBC عربي' },
+  { match: 'ahram', name: 'الأهرام' },
+]
+
+type Figure = { value: string; unit: string }
+
+type DayStory = {
+  figure: Figure
+  item: LiveArticle
+  href: string
+  desk: string
+  outlet: string | null
+}
+
+function outletOf(item: LiveArticle): string | null {
+  if (OUTLETS.includes(item.source)) return item.source
+  const byDomain = OUTLET_DOMAINS.find((outlet) => item.image.includes(outlet.match))
+  return byDomain ? byDomain.name : null
+}
+
+// الرقم لازم يكون من نص الخبر: نسبة، أو مبلغ، أو عدد بحاجة معدودة.
+// أرقام الموديلات والتواريخ والسنين مش أرقام خبر، فبتتجاهل.
+function figureFromTitle(title: string): Figure | null {
+  const text = toLatinDigits(title).replace(/\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}/g, ' ')
+
+  const percent = text.match(PERCENT_RE)
+  if (percent) return { value: percent[1], unit: '٪' }
+
+  const money = text.match(MONEY_RE)
+  if (money) return { value: money[1], unit: [money[2], money[3]].filter(Boolean).join(' ') }
+
+  const count = text.match(COUNT_RE)
+  if (count && !/^(19|20)\d{2}$/.test(count[1])) {
+    const start = count.index ?? 0
+    const before = text.slice(Math.max(0, start - 1), start)
+    const after = text.slice(start + count[0].length, start + count[0].length + 1)
+    if (!/[A-Za-z]/.test(before) && !/[A-Za-z]/.test(after)) {
+      return { value: count[1], unit: count[2] }
+    }
+  }
+
+  return null
+}
+
+// أول خبر في ترتيب الموقع نفسه بيحمل رقماً صريحاً هو خبر العدد
+function pickDayStory(): DayStory | null {
+  for (const desk of DESKS) {
+    const items = liveNews.headlines[desk.slug] ?? []
+    for (let i = 0; i < items.length; i += 1) {
+      const figure = figureFromTitle(items[i].title)
+      if (!figure) continue
+      return {
+        figure,
+        item: items[i],
+        href: `/article/${desk.slug}-${i + 1}`,
+        desk: desk.name,
+        outlet: outletOf(items[i]),
+      }
+    }
+  }
+  return null
+}
+
+function dayTotals() {
+  const items = DESKS.flatMap((desk) => liveNews.headlines[desk.slug] ?? [])
+  const outlets = new Set(items.map(outletOf).filter((name): name is string => Boolean(name)))
+  return { total: items.length, outlets: outlets.size }
+}
+
 function InfographicPanel() {
+  const story = pickDayStory()
+  const totals = dayTotals()
+
   return (
-    <div>
-      <div className="grid gap-8 md:grid-cols-5">
+    <div className="flex h-full flex-col justify-between">
+      <div className="grid items-start gap-8 md:grid-cols-5">
         <div className="md:col-span-2">
           <span className="text-xs font-bold text-signal">إنفوجراف العدد</span>
-          <h3 className="mt-2 font-display text-2xl font-bold leading-[1.5] md:text-3xl">
-            عنوان إنفوجراف توضيحي يلخص قضية في أرقام
-          </h3>
+          <h3 className="mt-2 font-display text-2xl font-bold leading-[1.5] md:text-3xl">خبر اليوم في رقم</h3>
           <div className="mt-8 border-s-4 border-signal ps-4">
-            <span className="block font-display text-7xl font-black leading-none">
-              {toArabicDigits(68)}
-              <span className="text-signal">٪</span>
+            <span className="flex flex-wrap items-baseline gap-x-3">
+              <span className="font-display text-7xl font-black leading-none">
+                {toArabicDigits(story ? story.figure.value : totals.total)}
+              </span>
+              <span className="font-display text-2xl font-bold text-white/70 md:text-3xl">
+                {story ? story.figure.unit : 'خبراً'}
+              </span>
             </span>
-            <span className="mt-3 block text-sm text-white/60">نسبة افتراضية للمؤشر الرئيسي</span>
+            <span className="mt-3 block text-sm text-white/60">
+              {story
+                ? `رقم من خبر اليوم في قسم ${story.desk}`
+                : `من ${toArabicDigits(totals.outlets)} مصادر في عدد اليوم`}
+            </span>
           </div>
         </div>
-        <ul className="flex flex-col justify-center gap-4 md:col-span-3">
-          {bars.map((bar, i) => (
-            <li key={bar.label}>
-              <div className="mb-1.5 flex justify-between text-sm">
-                <span className="text-white/80">{bar.label}</span>
-                <span className="font-bold">{toArabicDigits(bar.value)}٪</span>
+
+        <div className="flex flex-col gap-5 md:col-span-3">
+          {story ? (
+            <>
+              {story.item.image && (
+                <Link href={story.href} className="group relative block aspect-[16/9] overflow-hidden bg-navy">
+                  <Image
+                    src={story.item.image}
+                    alt=""
+                    fill
+                    sizes="(min-width: 1024px) 45vw, 100vw"
+                    className="object-cover transition-transform duration-700 group-hover:scale-105"
+                  />
+                </Link>
+              )}
+              <Link href={story.href} className="group">
+                <p className="font-display text-lg font-bold leading-[1.7] text-white/90 transition-colors group-hover:text-signal md:text-xl">
+                  {story.item.title}
+                </p>
+              </Link>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-white/55">
+                <span className="bg-signal px-2 py-1 font-bold text-white">{story.desk}</span>
+                {story.outlet && <span>{story.outlet}</span>}
+                <span>{story.item.date}</span>
+                <span>{story.item.time}</span>
               </div>
-              <div className="h-3 bg-white/10">
-                <div
-                  className={cn('bar-grow h-full', i === 0 ? 'bg-signal' : 'bg-white/75')}
-                  style={{ width: `${bar.value}%`, animationDelay: `${i * 90}ms` }}
-                />
-              </div>
-            </li>
-          ))}
-        </ul>
+            </>
+          ) : (
+            <>
+              <p className="font-display text-lg font-bold leading-[1.7] text-white/90">
+                لم يحمل خبر اليوم رقماً صريحاً، فالعدد يحكي حجم تغطية اليوم نفسه.
+              </p>
+              <Link
+                href="/category/news"
+                className="group flex w-fit items-center gap-2 border-b border-white/25 pb-1 text-sm font-bold text-white transition-colors hover:border-signal hover:text-signal"
+              >
+                تصفح أخبار اليوم
+                <ArrowLeft className="size-4 transition-transform group-hover:-translate-x-1" aria-hidden="true" />
+              </Link>
+            </>
+          )}
+        </div>
       </div>
-      <PanelFooter label="استكشف الإنفوجراف" />
+      <PanelFooter label="تصفح كل الأخبار" note="رقم من نص الخبر نفسه، يُحسب تلقائياً مع تحديث الأخبار اليومي." />
     </div>
   )
 }
